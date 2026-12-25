@@ -2,11 +2,13 @@
 用法：python snapshot.py            → 加權、櫃買、台指期、漲跌家數
       python snapshot.py 2330 8069  → 另外加個股
       python snapshot.py --no-tx    → 不抓台指期（較快）
+      python snapshot.py --night=夜盤.csv → 補上期交所還沒公布的夜盤 60 分 K（每行：開始時間,開,高,低,收）
 只讀公開行情。方向與關卡的門檻是這支程式訂的，不是標準答案，也不是買賣建議。"""
 import io,json,re,sys,zipfile,time,pathlib,datetime as T,urllib.request as R,urllib.parse as U
 from concurrent.futures import ThreadPoolExecutor as X
 TZ=T.timezone(T.timedelta(hours=8));NOW=T.datetime.now(TZ).replace(tzinfo=None)
 CACHE=pathlib.Path(__file__).resolve().parent/"cache"
+NIGHT=next((pathlib.Path(x[8:]) for x in sys.argv if x.startswith("--night=")),None)
 def get(u,n=3):
     for i in range(n):
         try:return R.urlopen(R.Request(u,headers={"User-Agent":"Mozilla/5.0"}),timeout=20).read()
@@ -62,9 +64,15 @@ def tx():
             for k,v in o.items():A[T.datetime.fromisoformat(k)]=v
     H={};M={}
     for k in sorted(A):
-        if k.hour==13 and k.minute>=45:continue   # 收盤那一筆不能自成一根
-        M[k]=A[k];h=(k-T.timedelta(minutes=45)).replace(minute=45) if 8<=k.hour<14 else k.replace(minute=0)
+        if k.hour==13 and k.minute>=45:              # 13:45 收盤那一筆併入最後一根，不自成一根
+            for Q in(H,M):
+                if Q:b=Q[max(Q)];b[1]=max(b[1],A[k][1]);b[2]=min(b[2],A[k][2]);b[3]=A[k][3]
+            continue
+        M[k]=A[k][:];h=(k-T.timedelta(minutes=45)).replace(minute=45) if 8<=k.hour<14 else k.replace(minute=0)
         b=H.setdefault(h,A[k][:]);b[1]=max(b[1],A[k][1]);b[2]=min(b[2],A[k][2]);b[3]=A[k][3]
+    for l in (NIGHT.read_text(encoding="utf-8").split() if NIGHT else []):
+        q=l.split(",");k=T.datetime.fromisoformat(q[0])
+        if k not in H:H[k]=[float(v) for v in q[1:5]]
     return [(k,*H[k]) for k in sorted(H)],[(k,*M[k]) for k in sorted(M)]
 def breadth(d):
     t=json.loads(get(f"https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date={d:%Y%m%d}&type=MS&response=json"))["tables"]
@@ -112,6 +120,6 @@ def main():
         if ft:
             try:
                 h,m=ft.result();show("台指期 60K（含夜盤）",h,"60",.05,.35);show("台指期 5K（含夜盤）",m,"5",.02,.15)
-                print("\n台指期資料來自期交所每日檔，只到當天日盤收盤；之後的夜盤要隔天才有。")
+                print("\n台指期資料來自期交所每日檔，只到當天日盤收盤；之後的夜盤要下個交易日才有。"+("60K 已補上手動讀的夜盤，5K 沒有。" if NIGHT else ""))
             except Exception as e:print("\n## 台指期\n抓不到，不要用加權指數代替：",e)
 if __name__=="__main__":main()
